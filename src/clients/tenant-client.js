@@ -263,6 +263,10 @@ class TenantClient extends BaseEvernodeClient {
      * }
      */
     async watchAcquireResponse(tx, options = {}) {
+        // Match acquire response by tx hash or CTID (compact transaction identifier).
+        // CTID is shorter (16 chars vs 64) — hosts may use either format in response memos.
+        const txRefIds = new Set([tx.id]);
+        if (tx.details?.ctid) txRefIds.add(tx.details.ctid);
         console.log(`Waiting for acquire response... (txHash: ${tx.id})`);
 
         return new Promise(async (resolve, reject) => {
@@ -288,7 +292,7 @@ class TenantClient extends BaseEvernodeClient {
                                 t.tx.DeliveredAmount = t.meta.delivered_amount;
 
                             const res = await this.extractEvernodeEvent(t.tx);
-                            if ((res?.name === EvernodeEvents.AcquireSuccess || res?.name === EvernodeEvents.AcquireError) && res?.data?.acquireRefId === tx.id) {
+                            if ((res?.name === EvernodeEvents.AcquireSuccess || res?.name === EvernodeEvents.AcquireError) && txRefIds.has(res?.data?.acquireRefId)) {
                                 relevantTx = res;
                                 break;
                             }
@@ -602,6 +606,8 @@ class TenantClient extends BaseEvernodeClient {
      * }
      */
     async watchExtendResponse(tx, options = {}) {
+        const txRefIds = new Set([tx.id]);
+        if (tx.details?.ctid) txRefIds.add(tx.details.ctid);
         console.log(`Waiting for extend lease response... (txHash: ${tx.id})`);
 
         return new Promise(async (resolve, reject) => {
@@ -627,7 +633,7 @@ class TenantClient extends BaseEvernodeClient {
                                 t.tx.DeliveredAmount = t.meta.delivered_amount;
 
                             const res = await this.extractEvernodeEvent(t.tx);
-                            if ((res?.name === TenantEvents.ExtendSuccess || res?.name === TenantEvents.ExtendError) && res?.data?.extendRefId === tx.id) {
+                            if ((res?.name === TenantEvents.ExtendSuccess || res?.name === TenantEvents.ExtendError) && txRefIds.has(res?.data?.extendRefId)) {
                                 relevantTx = res;
                                 break;
                             }
