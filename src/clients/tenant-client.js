@@ -266,49 +266,59 @@ class TenantClient extends BaseEvernodeClient {
         console.log(`Waiting for acquire response... (txHash: ${tx.id})`);
 
         return new Promise(async (resolve, reject) => {
-            let rejected = false;
+            let settled = false;
+            const safeResolve = (v) => { if (!settled) { settled = true; clearTimeout(failTimeout); resolve(v); } };
+            const safeReject = (e) => { if (!settled) { settled = true; clearTimeout(failTimeout); reject(e); } };
             const failTimeout = setTimeout(() => {
-                rejected = true;
-                reject({ error: ErrorCodes.ACQUIRE_ERR, reason: ErrorReasons.TIMEOUT });
+                safeReject({ error: ErrorCodes.ACQUIRE_ERR, reason: ErrorReasons.TIMEOUT });
             }, options.timeout || DEFAULT_WAIT_TIMEOUT);
 
             let relevantTx = null;
-            while (!rejected && !relevantTx) {
+            let consecutiveErrors = 0;
+            while (!settled && !relevantTx) {
                 try {
                     const txList = await this.xrplAcc.getAccountTrx(tx.details.ledger_index);
+                    consecutiveErrors = 0;
                     for (let t of txList) {
-                        t.tx.Memos = TransactionHelper.deserializeMemos(t.tx?.Memos);
-                        t.tx.HookParameters = TransactionHelper.deserializeHookParams(t.tx?.HookParameters);
+                        try {
+                            t.tx.Memos = TransactionHelper.deserializeMemos(t.tx?.Memos);
+                            t.tx.HookParameters = TransactionHelper.deserializeHookParams(t.tx?.HookParameters);
 
-                        if (t.meta?.delivered_amount)
-                            t.tx.DeliveredAmount = t.meta.delivered_amount;
+                            if (t.meta?.delivered_amount)
+                                t.tx.DeliveredAmount = t.meta.delivered_amount;
 
-                        const res = await this.extractEvernodeEvent(t.tx);
-                        if ((res?.name === EvernodeEvents.AcquireSuccess || res?.name === EvernodeEvents.AcquireError) && res?.data?.acquireRefId === tx.id) {
-                            clearTimeout(failTimeout);
-                            relevantTx = res;
-                            break;
+                            const res = await this.extractEvernodeEvent(t.tx);
+                            if ((res?.name === EvernodeEvents.AcquireSuccess || res?.name === EvernodeEvents.AcquireError) && res?.data?.acquireRefId === tx.id) {
+                                relevantTx = res;
+                                break;
+                            }
+                        } catch (innerErr) {
+                            continue;
                         }
                     }
                 }
                 catch (e) {
-                    rejected = true;
-                    clearTimeout(failTimeout);
-                    reject({ error: ErrorCodes.ACQUIRE_ERR, reason: 'UNKNOWN', acquireRefId: tx.id });
-                    break;
+                    consecutiveErrors++;
+                    if (consecutiveErrors >= 10) {
+                        safeReject({ error: ErrorCodes.ACQUIRE_ERR, reason: 'UNKNOWN', acquireRefId: tx.id, content: e?.message || String(e) });
+                        break;
+                    }
+                    await new Promise(r => setTimeout(r, 3000));
+                    continue;
                 }
+                if (relevantTx) break;
                 await new Promise(resolveSleep => setTimeout(resolveSleep, 2000));
             }
 
-            if (!rejected) {
+            if (!settled) {
                 if (relevantTx?.name === TenantEvents.AcquireSuccess) {
-                    resolve({
+                    safeResolve({
                         transaction: relevantTx?.data.transaction,
                         instance: relevantTx?.data.payload.content,
                         acquireRefId: relevantTx?.data.acquireRefId
                     });
                 } else if (relevantTx?.name === TenantEvents.AcquireError) {
-                    reject({
+                    safeReject({
                         error: ErrorCodes.ACQUIRE_ERR,
                         transaction: relevantTx?.data.transaction,
                         reason: relevantTx?.data.reason,
@@ -453,16 +463,25 @@ class TenantClient extends BaseEvernodeClient {
      */
     acquireLease(hostAddress, requirement, options = {}) {
         return new Promise(async (resolve, reject) => {
-            const tx = await this.acquireLeaseSubmit(hostAddress, requirement, options).catch(error => {
-                reject({ error: ErrorCodes.ACQUIRE_ERR, reason: error.reason || ErrorReasons.TRANSACTION_FAILURE, content: error.error || error });
-            });
-            if (tx) {
+            let settled = false;
+            const safeResolve = (v) => { if (!settled) { settled = true; resolve(v); } };
+            const safeReject = (e) => { if (!settled) { settled = true; reject(e); } };
+            try {
+                let tx;
+                try {
+                    tx = await this.acquireLeaseSubmit(hostAddress, requirement, options);
+                } catch (error) {
+                    return safeReject({ error: ErrorCodes.ACQUIRE_ERR, reason: error.reason || ErrorReasons.TRANSACTION_FAILURE, content: error.error || error });
+                }
+                if (!tx) return safeReject({ error: ErrorCodes.ACQUIRE_ERR, reason: 'NO_TX' });
                 try {
                     const response = await this.watchAcquireResponse(tx, options);
-                    resolve(response);
+                    safeResolve(response);
                 } catch (error) {
-                    reject(error);
+                    safeReject(error);
                 }
+            } catch (outerErr) {
+                safeReject({ error: ErrorCodes.ACQUIRE_ERR, reason: 'OUTER_ERR', content: outerErr?.message || String(outerErr) });
             }
         });
     }
@@ -586,49 +605,57 @@ class TenantClient extends BaseEvernodeClient {
         console.log(`Waiting for extend lease response... (txHash: ${tx.id})`);
 
         return new Promise(async (resolve, reject) => {
-            let rejected = false;
+            let settled = false;
+            const safeResolve = (v) => { if (!settled) { settled = true; clearTimeout(failTimeout); resolve(v); } };
+            const safeReject = (e) => { if (!settled) { settled = true; clearTimeout(failTimeout); reject(e); } };
             const failTimeout = setTimeout(() => {
-                rejected = true;
-                reject({ error: ErrorCodes.EXTEND_ERR, reason: ErrorReasons.TIMEOUT });
+                safeReject({ error: ErrorCodes.EXTEND_ERR, reason: ErrorReasons.TIMEOUT });
             }, options.timeout || DEFAULT_WAIT_TIMEOUT);
 
             let relevantTx = null;
-            while (!rejected && !relevantTx) {
+            let consecutiveErrors = 0;
+            while (!settled && !relevantTx) {
                 try {
                     const txList = await this.xrplAcc.getAccountTrx(tx.details.ledger_index);
+                    consecutiveErrors = 0;
                     for (let t of txList) {
-                        t.tx.Memos = TransactionHelper.deserializeMemos(t.tx.Memos);
-                        t.tx.HookParameters = TransactionHelper.deserializeHookParams(t.tx?.HookParameters);
+                        try {
+                            t.tx.Memos = TransactionHelper.deserializeMemos(t.tx.Memos);
+                            t.tx.HookParameters = TransactionHelper.deserializeHookParams(t.tx?.HookParameters);
 
-                        if (t.meta?.delivered_amount)
-                            t.tx.DeliveredAmount = t.meta.delivered_amount;
+                            if (t.meta?.delivered_amount)
+                                t.tx.DeliveredAmount = t.meta.delivered_amount;
 
-                        const res = await this.extractEvernodeEvent(t.tx);
-                        if ((res?.name === TenantEvents.ExtendSuccess || res?.name === TenantEvents.ExtendError) && res?.data?.extendRefId === tx.id) {
-                            clearTimeout(failTimeout);
-                            relevantTx = res;
-                            break;
-                        }
+                            const res = await this.extractEvernodeEvent(t.tx);
+                            if ((res?.name === TenantEvents.ExtendSuccess || res?.name === TenantEvents.ExtendError) && res?.data?.extendRefId === tx.id) {
+                                relevantTx = res;
+                                break;
+                            }
+                        } catch (innerErr) { continue; }
                     }
                 }
                 catch (e) {
-                    rejected = true;
-                    clearTimeout(failTimeout);
-                    reject({ error: ErrorCodes.EXTEND_ERR, reason: 'UNKNOWN', extendRefId: tx.id });
-                    break;
+                    consecutiveErrors++;
+                    if (consecutiveErrors >= 10) {
+                        safeReject({ error: ErrorCodes.EXTEND_ERR, reason: 'UNKNOWN', extendRefId: tx.id, content: e?.message || String(e) });
+                        break;
+                    }
+                    await new Promise(r => setTimeout(r, 3000));
+                    continue;
                 }
+                if (relevantTx) break;
                 await new Promise(resolveSleep => setTimeout(resolveSleep, 1000));
             }
 
-            if (!rejected) {
+            if (!settled) {
                 if (relevantTx?.name === TenantEvents.ExtendSuccess) {
-                    resolve({
+                    safeResolve({
                         transaction: relevantTx?.data.transaction,
                         expiryMoment: relevantTx?.data.expiryMoment,
                         extendRefId: relevantTx?.data.extendRefId
                     });
                 } else if (relevantTx?.name === TenantEvents.ExtendError) {
-                    reject({
+                    safeReject({
                         error: ErrorCodes.EXTEND_ERR,
                         transaction: relevantTx?.data.transaction,
                         reason: relevantTx?.data.reason,
