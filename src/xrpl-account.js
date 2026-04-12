@@ -1084,7 +1084,7 @@ class XrplAccount {
      * @returns {Promise<Array>} List of URI tokens.
      */
     async getURITokens(options) {
-        const obj = await this.getAccountObjects(options);
+        const obj = await this.getAccountObjects({ ...options, type: 'uri_token' });
         return obj.filter(t => t.LedgerEntryType == 'URIToken');
     }
 

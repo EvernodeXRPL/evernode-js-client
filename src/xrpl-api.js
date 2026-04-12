@@ -61,7 +61,8 @@ class XrplApi {
         if (!this.#primaryServer && (!this.#fallbackServers || !this.#fallbackServers.length))
             throw 'Either primaryServer or fallbackServers required.';
 
-        this.#xrplClientOptions = options.xrplClientOptions;
+        // Xahau nodes only support API version 1. xrpl.js 4.x defaults to v2.
+        this.#xrplClientOptions = { apiVersion: 1, ...options.xrplClientOptions };
         this.#autoReconnect = options.autoReconnect ?? true;
     }
 
