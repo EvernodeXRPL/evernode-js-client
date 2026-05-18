@@ -692,7 +692,7 @@ class TenantClient extends BaseEvernodeClient {
 
             // Get the agreement lease amount from the nft and calculate EVR amount to be sent.
             const uriInfo = UtilHelpers.decodeLeaseTokenUri(uriToken.URI);
-            const tx = await this.extendLeaseSubmit(hostAddress, moments * uriInfo.leaseAmount, tokenID, options).catch(error => {
+            const tx = await this.extendLeaseSubmit(hostAddress, parseFloat((moments * uriInfo.leaseAmount).toFixed(8)), tokenID, options).catch(error => {
                 reject({ error: ErrorCodes.EXTEND_ERR, reason: error.reason || ErrorReasons.TRANSACTION_FAILURE, content: error.error || error });
             });
 
