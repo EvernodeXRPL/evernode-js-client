@@ -147,8 +147,36 @@ class TenantClient extends BaseEvernodeClient {
      * }
      */
     async acquireLeaseSubmit(hostAddress, requirement, options = {}) {
-
+    
         const preparedAcquireTxn = await this.prepareAcquireLeaseTransaction(hostAddress, requirement, options);
+    
+        const sendMax = options.sendMax ?? options.sendmax;
+    
+        if (sendMax !== undefined && sendMax !== null) {
+            const amount = preparedAcquireTxn.Amount;
+    
+            if (preparedAcquireTxn.TransactionType !== 'URITokenBuy')
+                throw { reason: 'SENDMAX_NOT_SUPPORTED', error: 'sendmax is only supported for acquire / URITokenBuy.' };
+    
+            if (!amount || typeof amount !== 'object')
+                throw { reason: 'INVALID_ACQUIRE_AMOUNT', error: 'Acquire amount is not an issued EVR amount.' };
+    
+            if (amount.currency !== 'EVR')
+                throw { reason: 'INVALID_ACQUIRE_CURRENCY', error: `Acquire amount is ${amount.currency}, not EVR.` };
+    
+            const offerValue = Number(amount.value);
+            const maxValue = Number(sendMax);
+    
+            if (!Number.isFinite(offerValue) || !Number.isFinite(maxValue) || maxValue < 0)
+                throw { reason: 'INVALID_SENDMAX', error: `Invalid sendmax value: ${sendMax}` };
+    
+            if (offerValue > maxValue)
+                throw {
+                    reason: 'ACQUIRE_PRICE_TOO_HIGH',
+                    error: `Acquire price ${amount.value} EVR exceeds sendmax ${sendMax} EVR. Transaction not submitted.`
+                };
+        }
+    
         return await this.xrplAcc.signAndSubmit(preparedAcquireTxn);
     }
 
