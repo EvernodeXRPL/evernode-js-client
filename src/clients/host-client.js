@@ -14,6 +14,9 @@ const { TransactionHelper } = require('../transaction-helper');
 const { UtilHelpers } = require('../util-helpers');
 
 const OFFER_WAIT_TIMEOUT = 60;
+// Extra XAH kept above the account reserve before a transfer, to cover transaction fees
+// until the registry's emitted URITokenBuy is applied.
+const TRANSFER_XAH_MARGIN = 1;
 
 /**
  * Following host-specific events can be subscribed from Evernode client instances.
@@ -201,7 +204,8 @@ class HostClient extends BaseEvernodeClient {
                 return await callback(feeUplift, submissionRef);
             }
             catch (e) {
-                if (attempt == maxAttempts || e.code === "tecDUPLICATE" || e.code === "tefPAST_SEQ" || e.code === "tefALREADY")
+                if (attempt == maxAttempts || e.code === "tecDUPLICATE" || e.code === "tefPAST_SEQ" || e.code === "tefALREADY" ||
+                    (options?.nonRetryableCodes && options.nonRetryableCodes.includes(e.code)))
                     throw e;
                 else if (e.status === "TOOK_LONG") {
                     feeUplift += (options?.feeUplift || 0);
@@ -1293,8 +1297,19 @@ class HostClient extends BaseEvernodeClient {
      * @param {*} options [Optional] transaction options.
      */
     async transfer(transfereeAddress = this.xrplAcc.address, options = {}) {
-        if (!(await this.isRegistered()))
+        const hostInfo = await this.getRegistration();
+        if (!hostInfo)
             throw "Host is not registered.";
+
+        // The registry buys the registration token with an emitted URITokenBuy.
+        await this.#checkTransferReserve();
+
+        if (hostInfo.isATransferer) {
+            const pendingTransfer = await this.#getPendingTransfer(transfereeAddress);
+            if (!pendingTransfer || pendingTransfer.prevHostAddress !== this.xrplAcc.address || pendingTransfer.transferredNfTokenId !== hostInfo.uriTokenId)
+                throw `This host has an incomplete transfer to a different transferee. Retry the transfer with the original transferee address.`;
+            console.log("Found an incomplete transfer. Retrying the transfer...");
+        }
 
         const transfereeAcc = new XrplAccount(transfereeAddress, null, { xrplApi: this.xrplApi });
 
@@ -1325,7 +1340,11 @@ class HostClient extends BaseEvernodeClient {
                     feeUplift: feeUplift, submissionRef: submissionRef,
                     ...options.transactionOptions
                 });
-        }, { ...(options.retryOptions ? options.retryOptions : {}), submissionRef: options.submissionRef });
+        }, {
+            ...(options.retryOptions ? options.retryOptions : {}),
+            submissionRef: options.submissionRef,
+            nonRetryableCodes: ["tecHOOK_REJECTED"]
+        });
 
         let token = null;
         let attempts = 0;
@@ -1338,8 +1357,51 @@ class HostClient extends BaseEvernodeClient {
             await new Promise(resolve => setTimeout(resolve, 1000));
             attempts++;
         }
-        if (!token)
+        if (!token) {
+            // If the token is still with the host, the registry's buy did not go through.
+            if (await this.getRegistrationUriToken())
+                throw 'Registry did not accept the registration token. Make sure the host account has enough XAH above its reserve and retry the transfer with the same transferee.';
             throw 'Token hasn\'t transferred within timeout.';
+        }
+    }
+
+    /**
+     * Throws if the host's XAH balance is not enough to keep its reserve until the registry buys the registration token.
+     */
+    async #checkTransferReserve() {
+        const accInfo = await this.xrplAcc.getInfo();
+        const serverInfo = await this.xrplApi.getServerInfo();
+        const ledgerInfo = serverInfo?.info?.validated_ledger;
+        const reserveBase = ledgerInfo?.reserve_base_native ?? ledgerInfo?.reserve_base_xrp;
+        const reserveInc = ledgerInfo?.reserve_inc_native ?? ledgerInfo?.reserve_inc_xrp;
+        if (!accInfo || reserveBase === undefined || reserveInc === undefined)
+            throw "Could not determine the host account reserve.";
+
+        const balance = Number(accInfo.Balance) / 1000000;
+        const required = reserveBase + (reserveInc * (accInfo.OwnerCount || 0)) + TRANSFER_XAH_MARGIN;
+        if (balance < required)
+            throw `Insufficient XAH balance for the transfer. Balance: ${balance} XAH, Required: at least ${required} XAH (account reserve + ${TRANSFER_XAH_MARGIN} XAH for fees).`;
+    }
+
+    /**
+     * Get the pending transfer recorded for a transferee.
+     * @param {string} transfereeAddress Transferee address.
+     * @returns Decoded transferee state or null if there's no pending transfer.
+     */
+    async #getPendingTransfer(transfereeAddress) {
+        const stateKey = StateHelpers.generateTransfereeAddrStateKey(transfereeAddress);
+        const stateIndex = StateHelpers.getHookStateIndex(this.governorAddress, stateKey);
+        try {
+            const res = await this.xrplApi.getLedgerEntry(stateIndex);
+            if (!res?.HookStateData)
+                return null;
+            return StateHelpers.decodeTransfereeAddrState(Buffer.from(stateKey, 'hex'), Buffer.from(res.HookStateData, 'hex'));
+        }
+        catch (e) {
+            if (e?.data?.error === 'entryNotFound')
+                return null;
+            throw e;
+        }
     }
 
     /**
